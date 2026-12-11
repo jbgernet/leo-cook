@@ -154,6 +154,8 @@ function alimentDe(ingredient) {
 
 /** Alertes qui concernent un texte (ingrédient ou nom d'aliment). */
 function alertesDe(texte) {
+  // « sans sel », « sans sucre » : une négation ne déclenche pas d'alerte.
+  texte = String(texte || '').replace(/(^|[^\p{L}])sans\s+[\p{L}'’-]+/giu, '$1 ');
   const tA = ' ' + platA(texte) + ' ', t = ' ' + plat(texte) + ' ';
   // Sans accents, « pate » peut viser « pâté » (prudence) ; avec accents, il faut les mêmes (« pâte » ≠ « pâté »).
   const trouve = m => {
