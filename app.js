@@ -146,7 +146,8 @@ function indexer() {
 
 /** Aliment de référence d'un ingrédient (le nom le plus long qui correspond). */
 function alimentDe(ingredient) {
-  const t = ' ' + plat(ingredient) + ' ';
+  // Le texte entre parenthèses (précision, alternative) n'identifie pas l'aliment ; les alertes, elles, lisent tout.
+  const t = ' ' + plat(String(ingredient).replace(/\(.*?\)/g, ' ')) + ' ';
   const hit = IDX.aliments.find(x => x.re.test(t));
   return hit ? hit.a : null;
 }

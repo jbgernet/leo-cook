@@ -30,7 +30,7 @@ try:
         pg.fill('#code', 'FAUX'); pg.click('text=Entrer'); pg.wait_for_selector('#code')
         t('un code faux ramène à la connexion', pg.locator('#code').count() == 1)
         pg.fill('#code', 'ROTHTEST'); pg.click('text=Entrer'); pg.wait_for_selector('.card')
-        t('les 7 recettes du socle s\'affichent', pg.locator('.card').count() == 7)
+        t('le socle s\'affiche', pg.locator('.card').count() == 17)
         t('invitation à renseigner la date de naissance', 'date de naissance' in pg.inner_text('main'))
         # Profil
         pg.click('#tabs >> text=Profil'); pg.fill('#p_prenom', 'Léo'); pg.fill('#p_naiss', naissance(14))

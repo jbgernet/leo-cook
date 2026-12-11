@@ -23,8 +23,8 @@ t('un foyer ne peut pas créer de foyer', () => { assert.strictEqual(s.appel({ .
 const d = s.appel({ ...roth });
 t('données du foyer : socle complet', () => {
   assert.ok(d.ok); assert.strictEqual(d.role, 'foyer'); assert.strictEqual(d.foyer, 'F001');
-  assert.strictEqual(d.recettes.length, 7); assert.strictEqual(d.aliments.length, 175);
-  assert.strictEqual(d.alertes.length, 17); assert.strictEqual(d.ingredients.length, 61);
+  assert.strictEqual(d.recettes.length, 17); assert.strictEqual(d.aliments.length, 175);
+  assert.strictEqual(d.alertes.length, 17); assert.strictEqual(d.ingredients.length, 83);
 });
 t('aucun code ne sort du serveur', () => {
   const txt = JSON.stringify(d) + JSON.stringify(s.appel({ ...admin }));
