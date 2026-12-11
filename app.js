@@ -16,7 +16,7 @@ let DATA = store.get('data', null);
 
 const S = {
   tab: store.get('tab', 'recettes'),
-  q: '', toutAge: false,                  // recettes
+  q: '', vue: 'age',                        // recettes
   aq: '', acat: '', afiltre: 'tous',      // aliments
   lot: null,                              // mode « cocher plusieurs » : Set de noms
   tranche: null,                          // repères
@@ -286,15 +286,21 @@ async function seConnecter() {
 function renderRecettes() {
   const m = ageMois(), q = plat(S.q);
   let rs = DATA.recettes.slice();
-  const masquees = m != null && !S.toutAge ? rs.filter(r => ageMin(r) != null && ageMin(r) > m).length : 0;
-  if (m != null && !S.toutAge) rs = rs.filter(r => ageMin(r) == null || ageMin(r) <= m);
+  const plusTard = r => m != null && ageMin(r) != null && ageMin(r) > m;
+  const nTard = rs.filter(plusTard).length, nAge = rs.length - nTard;
+  const vue = m == null ? 'tout' : (S.vue === 'tard' && !nTard ? 'age' : S.vue);
+  if (vue === 'age') rs = rs.filter(r => !plusTard(r));
+  if (vue === 'tard') rs = rs.filter(plusTard);
   if (q) rs = rs.filter(r => plat(r['Titre'] + ' ' + ingredientsDe(r['ID']).map(i => i['Ingrédient']).join(' ')).includes(q));
-  rs.sort((a, b) => a['Titre'].localeCompare(b['Titre'], 'fr'));
+  rs.sort((a, b) => (vue === 'tard' ? (ageMin(a) - ageMin(b)) : 0) || a['Titre'].localeCompare(b['Titre'], 'fr'));
   const prenom = DATA.profil && DATA.profil.prenom;
   $('app').innerHTML = entete('Recettes', isAdmin() ? 'Administrateur' : (prenom ? 'Pour ' + esc(prenom) + (m != null ? ', ' + ageTexte(m) : '') : '')) + `<main>
     ${bandeauAge()}
     <input class="field" placeholder="Rechercher une recette ou un ingrédient" value="${esc(S.q)}" oninput="S.q=this.value;renderRecettes();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
-    ${m != null ? `<div class="toggles"><button class="tog ${S.toutAge ? '' : 'on'}" onclick="S.toutAge=!S.toutAge;renderRecettes()">Adaptées à ${ageTexte(m)}</button>${masquees && !S.toutAge ? `<span class="meta">${masquees} recette${masquees > 1 ? 's' : ''} pour plus tard</span>` : ''}</div>` : ''}
+    ${m != null ? `<div class="toggles">
+      <button class="tog ${vue === 'age' ? 'on' : ''}" onclick="S.vue='age';renderRecettes()">Adaptées à ${ageTexte(m)} (${nAge})</button>
+      ${nTard ? `<button class="tog ${vue === 'tard' ? 'on' : ''}" onclick="S.vue='tard';renderRecettes()">Pour plus tard (${nTard})</button>` : ''}
+      <button class="tog ${vue === 'tout' ? 'on' : ''}" onclick="S.vue='tout';renderRecettes()">Toutes</button></div>` : ''}
     ${rs.map(carteRecette).join('') || '<div class="empty">Aucune recette.</div>'}
     <button class="btn" onclick="nouvelleRecette()">+ Ajouter une recette</button>
   </main>`;

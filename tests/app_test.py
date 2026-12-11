@@ -39,6 +39,8 @@ try:
         pg.click('#tabs >> text=Recettes'); pg.wait_for_selector('.card')
         t('bandeau « Pour Léo, 14 mois »', 'Pour Léo, 14 mois' in pg.inner_text('header'))
         t('filtre adapté à l\'âge actif', pg.locator('text=Adaptées à 14 mois').count() == 1)
+        pg.click('text=Toutes'); pg.wait_for_timeout(200); t('vue toutes', pg.locator('.card').count() == 17)
+        pg.click('text=Adaptées à 14 mois'); pg.wait_for_timeout(200)
         pg.screenshot(path='/tmp/lc-recettes.png')
         # Dahl : portions
         pg.click('text=Dahl de lentilles'); pg.wait_for_selector('.ings')
