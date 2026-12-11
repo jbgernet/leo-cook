@@ -23,6 +23,8 @@ main{padding:10px 12px 100px}
 .pre{white-space:pre-line;margin:0}
 
 .field{width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:12px;font-size:16px;background:#fff;outline:none;margin-bottom:6px}
+.field[type=date]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;min-height:46px;text-align:left}
+.field[type=date]::-webkit-date-and-time-value{text-align:left}
 .field:focus{border-color:var(--vert)}
 textarea.field{resize:vertical;line-height:1.4}
 .lbl{display:block;font-size:13.5px;font-weight:600;color:var(--muted);margin:12px 0 4px}

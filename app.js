@@ -306,7 +306,7 @@ function carteRecette(r) {
   if (r['Foyer'] !== 'socle') badges.push('<span class="tag bleu">notre recette</span>');
   if (a.eviter.length) badges.push(`<span class="tag rouge">⚠ ${esc(a.eviter.join(', '))}</span>`);
   if (a.alertes.length) badges.push(`<span class="tag orange">${a.alertes.length} alerte${a.alertes.length > 1 ? 's' : ''}</span>`);
-  if (a.nouveaux.length) badges.push(`<span class="tag vert">${a.nouveaux.length} nouvel${a.nouveaux.length > 1 ? 's' : ''} aliment${a.nouveaux.length > 1 ? 's' : ''}</span>`);
+  if (a.nouveaux.length) badges.push(`<span class="tag vert">${a.nouveaux.length > 1 ? a.nouveaux.length + ' nouveaux aliments' : '1 nouvel aliment'}</span>`);
   return `<div class="card" onclick="ouvrir('${r['ID']}')"><h2>${esc(r['Titre'])}</h2><div class="tags">${badges.join('')}</div></div>`;
 }
 
