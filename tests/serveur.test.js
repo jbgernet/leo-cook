@@ -77,4 +77,30 @@ t('un texte commençant par = est stocké comme texte', () => {
   assert.strictEqual(s.texte_('=IMPORTXML("x")'), "'=IMPORTXML(\"x\")");
   assert.strictEqual(s.texte_('2026-12-11'), "'2026-12-11");
 });
+
+t("l'import en lot exige un jeton ouvert et attribue les ID", () => {
+  const lot = { action: 'importSocle', recettes: [
+      { cle: 'a', titre: 'Import A', age: 6, lien: 'https://ex/a/' },
+      { cle: 'b', titre: 'Import B', age: 6, lien: 'https://ex/b/' }],
+    ingredients: [{ cle: 'a', quantite: 10, unite: 'g', ingredient: 'carotte', rayon: 'Légumes et herbes' },
+      { cle: 'b', quantite: 1, unite: '', ingredient: '=1+1', rayon: '' }] };
+  assert.strictEqual(s.appel({ ...lot, jeton: 'X' }).ok, false);
+  s.ouvrirImport();
+  const jeton = s._log[s._log.length - 1].split(': ')[1];
+  assert.strictEqual(s.appel({ ...lot, jeton: 'X' }).ok, false);
+  const avant = s.sheets['Recettes'].length;
+  const r = s.appel({ ...lot, jeton });
+  assert.ok(r.ok, r.erreur); assert.strictEqual(r.ajoutees, 2); assert.strictEqual(r.ingredients, 2);
+  assert.strictEqual(s.sheets['Recettes'].length, avant + 2);
+  assert.ok(/^R\d{3,}$/.test(r.ids.a) && r.ids.a !== r.ids.b);
+  assert.ok(s.sheets['Ingrédients'].some(x => x[0] === r.ids.b && x[3] === '=1+1'));
+  const r2 = s.appel({ ...lot, jeton });
+  assert.strictEqual(r2.ajoutees, 0); assert.strictEqual(r2.ignorees.length, 2);
+  s.fermerImport();
+  assert.strictEqual(s.appel({ ...lot, jeton }).ok, false);
+});
+t('les ID dépassent 999 sans se tronquer', () => {
+  s.sheets['Recettes'].push(['R999', 'socle', 'Dernière']);
+  assert.strictEqual(s.nouvelId_('Recettes', 'R'), 'R1000');
+});
 console.log(`\n${ok} tests réussis`);

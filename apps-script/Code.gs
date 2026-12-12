@@ -25,6 +25,11 @@ function doPost(e) {
 
 function handle_(p) {
   try {
+    if (p.action === 'importSocle') {
+      var lockI = LockService.getScriptLock();
+      lockI.waitLock(30000);
+      try { var resI = importSocle_(p); resI.ok = true; return json_(resI); } finally { lockI.releaseLock(); }
+    }
     var who = identifier_(p.code);
     if (!who) return json_({ ok: false, erreur: 'Code inconnu.' });
     var action = p.action || 'donnees';
@@ -130,7 +135,9 @@ function nouvelId_(nom, prefixe) {
     var m = String(r['ID'] || '').match(/^[A-Z]+(\d+)$/);
     if (m) max = Math.max(max, parseInt(m[1], 10));
   });
-  return prefixe + ('000' + (max + 1)).slice(-3);
+  var n = String(max + 1);
+  while (n.length < 3) n = '0' + n;
+  return prefixe + n;
 }
 
 function sienne_(who, foyer) {
@@ -322,6 +329,73 @@ function genererCode_() {
   var lettres = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', s = '';
   for (var i = 0; i < 8; i++) s += lettres.charAt(Math.floor(Math.random() * lettres.length));
   return s;
+}
+
+/* ---------- Import en lot dans le socle (temporaire) ---------- */
+
+/**
+ * À lancer depuis l'éditeur Apps Script : ouvre l'import pendant 3 heures et affiche un jeton dans le journal.
+ * Le jeton ne sert qu'à importSocle (ajout de recettes au socle) ; il ne donne accès à rien d'autre.
+ */
+function ouvrirImport() {
+  var jeton = genererCode_() + genererCode_();
+  PropertiesService.getScriptProperties().setProperties({
+    IMPORT_JETON: jeton, IMPORT_FIN: String(Date.now() + 3 * 3600 * 1000)
+  });
+  Logger.log('Jeton d\'import (valable 3 heures) : ' + jeton);
+}
+
+/** À lancer quand l'import est terminé : le jeton cesse immédiatement de fonctionner. */
+function fermerImport() {
+  var props = PropertiesService.getScriptProperties();
+  props.deleteProperty('IMPORT_JETON');
+  props.deleteProperty('IMPORT_FIN');
+  Logger.log('Import fermé.');
+}
+
+/**
+ * p.recettes = [{cle, titre, age, portions, unite, etapes, notes, source, lien, decision}]
+ * p.ingredients = [{cle, quantite, unite, ingredient, rayon}]
+ * Les ID sont attribués ici. Une recette dont le lien est déjà dans le socle est ignorée.
+ */
+function importSocle_(p) {
+  var props = PropertiesService.getScriptProperties();
+  var jeton = props.getProperty('IMPORT_JETON'), fin = Number(props.getProperty('IMPORT_FIN') || 0);
+  if (!jeton || String(p.jeton || '') !== jeton || Date.now() > fin) throw new Error('Import fermé ou jeton invalide.');
+  var recettes = lire_('Recettes');
+  var liens = {}, max = 0;
+  recettes.forEach(function (r) {
+    if (r['Foyer'] === SOCLE && r['Lien']) liens[r['Lien']] = r['ID'];
+    var m = String(r['ID'] || '').match(/^R(\d+)$/);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  });
+  var hR = entetes_('Recettes'), hI = entetes_('Ingrédients');
+  var lignesR = [], lignesI = [], ids = {}, ignorees = [];
+  (p.recettes || []).forEach(function (r) {
+    if (!r.titre || !r.cle) return;
+    if (r.lien && liens[r.lien]) { ignorees.push(r.lien); return; }
+    max++;
+    var n = String(max); while (n.length < 3) n = '0' + n;
+    var id = 'R' + n;
+    ids[r.cle] = id;
+    if (r.lien) liens[r.lien] = id;
+    var obj = {
+      'ID': id, 'Foyer': SOCLE, 'Titre': r.titre, 'Âge minimum (mois)': r.age || '', 'Portions': r.portions || '',
+      'Unité': r.unite || '', 'Saisons': '', 'Étapes': r.etapes || '', 'Adaptation par âge': '',
+      'Décision': r.decision || 'Garder', 'Notes': r.notes || '', 'Source': r.source || '', 'Lien': r.lien || '',
+      'Recette d\'origine': '', 'Ajoutée le': r.date || maintenant_().slice(0, 10)
+    };
+    lignesR.push(hR.map(function (k) { return obj[k] === undefined ? '' : texte_(obj[k]); }));
+  });
+  (p.ingredients || []).forEach(function (i) {
+    var id = ids[i.cle];
+    if (!id) return;
+    var obj = { 'Recette': id, 'Quantité': i.quantite || '', 'Unité': i.unite || '', 'Ingrédient': i.ingredient || '', 'Rayon': i.rayon || '' };
+    lignesI.push(hI.map(function (k) { return obj[k] === undefined ? '' : texte_(obj[k]); }));
+  });
+  if (lignesR.length) { var sR = feuille_('Recettes'); sR.getRange(sR.getLastRow() + 1, 1, lignesR.length, hR.length).setValues(lignesR); }
+  if (lignesI.length) { var sI = feuille_('Ingrédients'); sI.getRange(sI.getLastRow() + 1, 1, lignesI.length, hI.length).setValues(lignesI); }
+  return { ajoutees: lignesR.length, ingredients: lignesI.length, ignorees: ignorees, ids: ids };
 }
 
 /**
