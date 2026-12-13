@@ -103,4 +103,10 @@ t('les ID dépassent 999 sans se tronquer', () => {
   s.sheets['Recettes'].push(['R999', 'socle', 'Dernière']);
   assert.strictEqual(s.nouvelId_('Recettes', 'R'), 'R1000');
 });
+
+t('étiquettes lues dans les classes de l\'article', () => {
+  const html = '<html><body class="x"><article id="post-1" class="post-14417 recettes type-recettes status-publish type-recettes-de-famille moment-midi moment-dessert saison-hiver regime-avec-viande regime-sans-oeuf">';
+  assert.strictEqual(s.etiquettesDe_(html), 'type-recettes-de-famille moment-midi moment-dessert regime-avec-viande regime-sans-oeuf');
+  assert.strictEqual(s.etiquettesDe_('<p>rien</p>'), '');
+});
 console.log(`\n${ok} tests réussis`);

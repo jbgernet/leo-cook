@@ -46,6 +46,11 @@ try:
         t('recherche : plusieurs lettres tapées sans perdre le clavier', champ.input_value() == 'dahl len' and pg.evaluate("document.activeElement.type") == 'search')
         t('recherche : résultat filtré', pg.locator('.card').count() == 1)
         champ.fill(''); pg.wait_for_timeout(300)
+        pg.click('text=Toutes'); pg.wait_for_timeout(200)
+        pg.click('.chip >> text=Viande'); pg.wait_for_timeout(200); nv = pg.locator('.card').count()
+        pg.click('.chip >> text=Végétarien'); pg.wait_for_timeout(200); nveg = pg.locator('.card').count()
+        t('tri par catégorie : viande / végétarien', 0 < nv < 17 and 0 < nveg < 17 and 'Dahl de lentilles' in pg.inner_text('#liste'))
+        pg.click('.chip >> text=Tout'); pg.click('text=Adaptées à 14 mois'); pg.wait_for_timeout(200)
         pg.screenshot(path='/tmp/lc-recettes.png')
         # Dahl : portions
         pg.click('text=Dahl de lentilles'); pg.wait_for_selector('.ings')

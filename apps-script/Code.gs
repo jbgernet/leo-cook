@@ -331,6 +331,48 @@ function genererCode_() {
   return s;
 }
 
+
+/* ---------- Catégories des recettes (étiquettes du site d'origine) ---------- */
+
+/**
+ * À lancer une fois depuis l'éditeur Apps Script : lit, sur chaque page d'origine (cuisinez-pour-bebe.fr),
+ * les étiquettes de la recette (moment, régime, type) et les écrit dans la colonne « Catégories ».
+ * Le travail se poursuit tout seul, par tranches de 4 minutes, jusqu'à la dernière recette.
+ */
+function etiqueterRecettes() {
+  var debut = Date.now();
+  var sh = feuille_('Recettes');
+  var h = entetes_('Recettes');
+  var col = h.indexOf('Catégories');
+  if (col < 0) { sh.getRange(1, sh.getLastColumn() + 1).setValue('Catégories'); h = entetes_('Recettes'); col = h.indexOf('Catégories'); }
+  var a_faire = lire_('Recettes').filter(function (r) {
+    return !r['Catégories'] && /cuisinez-pour-bebe\.fr/.test(r['Lien'] || '');
+  });
+  var faites = 0;
+  for (var k = 0; k < a_faire.length && Date.now() - debut < 4 * 60 * 1000; k += 20) {
+    var lot = a_faire.slice(k, k + 20);
+    var reps = UrlFetchApp.fetchAll(lot.map(function (r) { return { url: r['Lien'], muteHttpExceptions: true, followRedirects: true }; }));
+    reps.forEach(function (rep, j) {
+      var cats = rep.getResponseCode() === 200 ? etiquettesDe_(rep.getContentText()) : '';
+      sh.getRange(lot[j]._ligne, col + 1).setValue(cats || 'aucune');
+      faites++;
+    });
+  }
+  var reste = a_faire.length - faites;
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'etiqueterRecettes') ScriptApp.deleteTrigger(t); });
+  if (reste > 0) ScriptApp.newTrigger('etiqueterRecettes').timeBased().after(60 * 1000).create();
+  Logger.log(faites + ' recette(s) étiquetée(s), ' + reste + ' restante(s)' + (reste ? ' : la suite se lance seule dans une minute.' : '. Terminé.'));
+  return { faites: faites, reste: reste };
+}
+
+/** Étiquettes « moment-…, regime-…, type-… » lues dans les classes de l'article de la page. */
+function etiquettesDe_(html) {
+  var m = String(html).match(/<article[^>]*class="([^"]*)"/i);
+  if (!m) return '';
+  var garder = m[1].split(/\s+/).filter(function (c) { return /^(moment|regime|type)-/.test(c) && c !== 'type-recettes'; });
+  return garder.filter(function (c, i) { return garder.indexOf(c) === i; }).join(' ');
+}
+
 /* ---------- Import en lot dans le socle (temporaire) ---------- */
 
 /**

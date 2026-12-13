@@ -171,7 +171,7 @@ function indexer() {
   IDX.ings = new Map();
   DATA.ingredients.forEach(i => { const k = i['Recette']; if (!IDX.ings.has(k)) IDX.ings.set(k, []); IDX.ings.get(k).push(i); });
   IDX.recherche = new Map(DATA.recettes.map(r => [r['ID'], plat(r['Titre'] + ' ' + (IDX.ings.get(r['ID']) || []).map(i => i['Ingrédient']).join(' '))]));
-  IDX.parAliment = null; IDX.analyses = new Map(); IDX.alimCache = new Map(); IDX.alerteCache = new Map();
+  IDX.parAliment = null; IDX.analyses = new Map(); IDX.alimCache = new Map(); IDX.alerteCache = new Map(); IDX.cats = new Map();
   IDX.alertes = DATA.alertes.map(l => {
     const m = String(l['Âge concerné'] || '').match(/(\d+)/);
     return { l, max: /toujours/i.test(l['Âge concerné']) ? Infinity : m ? +m[1] : null,
@@ -333,6 +333,31 @@ async function seConnecter() {
   await charger();
 }
 
+/* ---------- Recettes : catégories ---------- */
+const CATEGORIES = [['plat', 'Plats'], ['dessert', 'Desserts'], ['gouter', 'Goûters'], ['petitdej', 'Petit-déj'], ['compote', 'Compotes'],
+  ['vegetarien', 'Végétarien'], ['viande', 'Viande'], ['poisson', 'Poisson'], ['finger', 'Finger food']];
+const VIANDES = /\b(viande|boeuf|bœuf|veau|porc|agneau|mouton|poulet|dinde|canard|lapin|jambon|volaille|filet mignon|magret|steak|escalope|boudin|lardons?|saucisses?|chorizo|abats|foie|cuisse de|blanc de (poulet|dinde)|haché)\b/i;
+const POISSONS = /\b(poissons?|saumon|cabillaud|colin|lieu|merlan|truite|maquereaux?|sardines?|thon|lotte|dorade|daurade|limande|églefin|eglefin|bar|sole|merlu|flétan|crevettes?|gambas|moules?|saint-jacques|calamars?|seiche|poulpe|crabe|surimi)\b/i;
+/** Catégories d'une recette : étiquettes de la page d'origine (colonne « Catégories »), complétées par ses ingrédients. */
+function categoriesDe(r) {
+  if (IDX.cats.has(r['ID'])) return IDX.cats.get(r['ID']);
+  const tags = String(r['Catégories'] || '').toLowerCase(), c = new Set();
+  if (/moment-(midi|soir|dejeuner|diner)/.test(tags)) c.add('plat');
+  if (/dessert/.test(tags)) c.add('dessert');
+  if (/gouter/.test(tags)) c.add('gouter');
+  if (/petit-dej/.test(tags)) c.add('petitdej');
+  if (/finger/.test(tags)) c.add('finger');
+  if (/compote/i.test(r['Titre'])) c.add('compote');
+  // Viande, poisson, végétarien : d'après les ingrédients (moules à muffins et « noix de beurre » exclus).
+  const ings = ingredientsDe(r['ID']).map(i => String(i['Ingrédient']).replace(/\(.*?\)/g, ' ')).filter(t => !/moules? (à|en|de silicone)|bouillon/i.test(t));
+  const viande = /avec-viande/.test(tags) || ings.some(t => VIANDES.test(t)), poisson = /avec-poisson/.test(tags) || ings.some(t => POISSONS.test(t));
+  if (viande) c.add('viande');
+  if (poisson) c.add('poisson');
+  if (!viande && !poisson && (/vegetarien|vegan/.test(tags) || ings.length)) c.add('vegetarien');
+  IDX.cats.set(r['ID'], c);
+  return c;
+}
+
 /* ---------- Recettes : liste ---------- */
 const PAGE = 40;
 /** Recherche : on ne redessine que la liste (le champ garde le clavier), après une courte pause de frappe. */
@@ -349,6 +374,7 @@ function recettesFiltrees() {
   const vue = m == null ? 'tout' : (S.vue === 'tard' && !nTard ? 'age' : S.vue);
   if (vue === 'age') rs = rs.filter(r => !plusTard(r));
   if (vue === 'tard') rs = rs.filter(plusTard);
+  if (S.cat) rs = rs.filter(r => categoriesDe(r).has(S.cat));
   if (q) { const mots = q.split(' '); rs = rs.filter(r => { const t = IDX.recherche.get(r['ID']) || ''; return mots.every(w => t.includes(w)); }); }
   // Adaptées : les recettes dont l'âge minimum est le plus proche de l'âge de l'enfant d'abord.
   rs = rs.slice().sort((a, b) => (vue === 'tard' ? (ageMin(a) - ageMin(b)) : vue === 'age' ? ((ageMin(b) || 0) - (ageMin(a) || 0)) : 0) || a['Titre'].localeCompare(b['Titre'], 'fr'));
@@ -364,6 +390,8 @@ function renderRecettes() {
       <button class="tog ${vue === 'age' ? 'on' : ''}" onclick="S.vue='age';S.lim=PAGE;renderRecettes()">Adaptées à ${ageTexte(m)} (${nAge})</button>
       ${nTard ? `<button class="tog ${vue === 'tard' ? 'on' : ''}" onclick="S.vue='tard';S.lim=PAGE;renderRecettes()">Pour plus tard (${nTard})</button>` : ''}
       <button class="tog ${vue === 'tout' ? 'on' : ''}" onclick="S.vue='tout';S.lim=PAGE;renderRecettes()">Toutes</button></div>` : ''}
+    <div class="chips">${[['', 'Tout']].concat(CATEGORIES.filter(([k]) => DATA.recettes.some(r => categoriesDe(r).has(k))))
+      .map(([k, l]) => `<button class="chip ${(S.cat || '') === k ? 'on' : ''}" onclick="S.cat='${k}';S.lim=PAGE;renderRecettes()">${l}</button>`).join('')}</div>
     <div id="liste"></div>
     <button class="btn" onclick="nouvelleRecette()">+ Ajouter une recette</button>
   </main>`;
