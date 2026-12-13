@@ -1,7 +1,7 @@
 // Service worker : permet d'ouvrir l'app sans connexion (dernière version connue).
 // Les données sont gardées par l'app sur le téléphone.
-const CACHE = 'leo-cook-v6';
-const FILES = ['./', 'index.html', 'app.css?v=6', 'app.js?v=6', 'config.js?v=1', 'manifest.webmanifest',
+const CACHE = 'leo-cook-v7';
+const FILES = ['./', 'index.html', 'app.css?v=7', 'app.js?v=7', 'config.js?v=1', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

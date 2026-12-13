@@ -106,3 +106,6 @@ table.infos tr.actuel{background:var(--vert-soft)}
 #tabs button.on span{filter:none;opacity:1}
 #toast{position:fixed;left:50%;bottom:calc(76px + var(--bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:9px 16px;border-radius:999px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%;text-align:center}
 #toast.show{opacity:1}
+.sec h4{margin:12px 0 4px;font-size:15px}
+.adapt{margin:8px 0;padding:8px 10px;border-radius:10px;background:var(--fond, #f6f3ee)}
+.adapt.actuel{background:var(--vert-soft);font-weight:600}

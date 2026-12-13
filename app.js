@@ -401,7 +401,7 @@ function renderRecette() {
   const avis = DATA.commentaires.filter(c => c['Recette'] === r['ID']);
   const monAvis = !isAdmin() && avis[0];
   const dec = String(r['Décision'] || '');
-  const etapes = String(r['Étapes'] || '').split('\n').filter(l => l.trim());
+  const E = decouperEtapes(r['Étapes']);
   const adapt = String(r['Adaptation par âge'] || '').trim();
   $('app').innerHTML = `<header><button class="back" onclick="S.open=null;render()">‹ Recettes</button><h1>${esc(r['Titre'])}</h1>
     <div class="meta">${ageMin(r) != null ? 'Dès ' + ageTexte(ageMin(r)) : 'Âge non précisé'}${r['Saisons'] ? ' · ' + esc(r['Saisons']) : ''}</div></header><main>
@@ -419,7 +419,8 @@ function renderRecette() {
       <ul class="ings">${a.ings.map(i => `<li>${esc(ligneIng(i, f))}</li>`).join('')}</ul>
       ${a.ings.length ? `<button class="btn" onclick="ajouterCourses()">🛒 Ajouter aux courses</button>` : ''}
     </div>
-    ${etapes.length ? `<div class="sec"><h3>Étapes</h3><ol class="etapes">${etapes.map(l => `<li>${esc(l.replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ol></div>` : ''}
+    ${E.groupes.some(g => g.etapes.length) ? `<div class="sec"><h3>Étapes</h3>${E.materiel ? `<p class="meta">${esc(E.materiel)}</p>` : ''}${E.groupes.filter(g => g.etapes.length).map(g => `${g.titre ? `<h4>${esc(g.titre)}</h4>` : ''}<ol class="etapes">${g.etapes.map(l => `<li>${esc(l)}</li>`).join('')}</ol>`).join('')}</div>` : ''}
+    ${E.adaptations.length ? `<div class="sec"><h3>Adaptations pour bébé</h3>${E.adaptations.map((l, j) => `<p class="adapt ${j === adaptationActuelle(E.adaptations, m) ? 'actuel' : ''}">${esc(l)}</p>`).join('')}</div>` : ''}
     ${adapt ? `<div class="sec"><h3>Adaptation selon l'âge</h3><p class="pre">${esc(adapt)}</p></div>` : ''}
     ${r['Notes'] ? `<div class="sec"><h3>Notes</h3><p class="pre">${esc(pourParents(r['Notes']))}</p></div>` : ''}
     <div class="sec meta">Source : ${esc(r['Source'] || 'non précisée')}${r['Lien'] ? ` · <a href="${esc(r['Lien'])}" target="_blank" rel="noopener">voir la page</a>` : ''}</div>
@@ -433,6 +434,36 @@ function renderRecette() {
       ${mien && (isAdmin() ? true : r['Foyer'] !== 'socle') ? `<button class="btn danger" onclick="supprimerRecette()">Supprimer</button>` : ''}
     </div>
   </main>`;
+}
+/**
+ * Découpe le texte des étapes : ligne « Matériel : … », groupes titrés (« Pour la sauce : »),
+ * et section « Adaptations pour bébé » mise à part (ce ne sont pas des étapes).
+ */
+function decouperEtapes(texte) {
+  const res = { materiel: '', groupes: [{ titre: '', etapes: [] }], adaptations: [] };
+  let dansAdapt = false;
+  String(texte || '').split('\n').map(l => l.trim()).filter(Boolean).forEach(l => {
+    if (/^Matériel\s*:/i.test(l)) { res.materiel = l; return; }
+    const num = l.match(/^\d+\.\s*(.*)$/);
+    if (!num) {
+      if (/adaptation/i.test(l)) { dansAdapt = true; return; }
+      dansAdapt = false;
+      res.groupes.push({ titre: l.replace(/\s*:\s*$/, ''), etapes: [] }); return;
+    }
+    if (dansAdapt) res.adaptations.push(num[1]);
+    else res.groupes[res.groupes.length - 1].etapes.push(num[1]);
+  });
+  return res;
+}
+/** Adaptation qui correspond à l'âge de l'enfant : la dernière dont l'âge (« dès 6/8 mois ») est atteint. */
+function adaptationActuelle(liste, m) {
+  if (m == null) return -1;
+  let k = -1;
+  liste.forEach((l, j) => {
+    const x = l.match(/(?:dès|à partir de)\s*(\d+)(?:\s*\/\s*\d+)?\s*(mois|ans?)/i);
+    if (x && (/an/i.test(x[2]) ? +x[1] * 12 : +x[1]) <= m) k = j;
+  });
+  return k;
 }
 function changerPortions(sens) {
   const base = num(recette(S.open)['Portions']) || 1, pas = base >= 2 ? 1 : 0.5;
