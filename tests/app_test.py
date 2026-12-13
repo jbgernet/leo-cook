@@ -41,6 +41,11 @@ try:
         t('filtre adapté à l\'âge actif', pg.locator('text=Adaptées à 14 mois').count() == 1)
         pg.click('text=Toutes'); pg.wait_for_timeout(200); t('vue toutes', pg.locator('.card').count() == 17)
         pg.click('text=Adaptées à 14 mois'); pg.wait_for_timeout(200)
+        champ = pg.locator('main input[type=search]')
+        champ.click(); pg.keyboard.type('dahl len', delay=60); pg.wait_for_timeout(400)
+        t('recherche : plusieurs lettres tapées sans perdre le clavier', champ.input_value() == 'dahl len' and pg.evaluate("document.activeElement.type") == 'search')
+        t('recherche : résultat filtré', pg.locator('.card').count() == 1)
+        champ.fill(''); pg.wait_for_timeout(300)
         pg.screenshot(path='/tmp/lc-recettes.png')
         # Dahl : portions
         pg.click('text=Dahl de lentilles'); pg.wait_for_selector('.ings')
@@ -53,7 +58,7 @@ try:
         # Tarte : alerte sel
         pg.click('text=Tarte courgettes'); pg.wait_for_selector('.ings')
         txt = pg.inner_text('main')
-        t('tarte : alerte sel avec sa source', 'Ne pas ajouter de sel' in txt and 'Tableau de diversification' in txt)
+        t('tarte : alerte sel, sans source autre que l\'ANSES', 'Ne pas ajouter de sel' in txt and 'Tableau de diversification' not in txt)
         t('tarte : adaptation selon l\'âge affichée', 'molaires' in txt)
         t('tarte : pas d\'alerte « pâté » sur les pâtes ou la pâte', 'Charcuterie' not in txt)
         pg.screenshot(path='/tmp/lc-tarte.png', full_page=True)
@@ -68,6 +73,7 @@ try:
         pg.click('#tabs >> text=Aliments'); pg.fill('main input.field', 'carotte'); pg.click('.ali >> text=carotte')
         pg.wait_for_selector('#i_date'); pg.click('text=Marquer comme goûté'); pg.wait_for_selector('text=Mettre à jour')
         t('carotte marquée goûtée', True)
+        t('fiche aliment : « Pour Léo » et pas de source PDF', 'Pour Léo' in pg.inner_text('main') and 'PDF' not in pg.inner_text('main') and 'Mention de la source' not in pg.inner_text('main'))
         pg.click('text=Ajouter à la liste « à éviter »'); pg.wait_for_selector('text=Dans votre liste « à éviter »')
         t('carotte ajoutée à la liste à éviter avec motif', 'allergie détectée' in pg.inner_text('main'))
         pg.screenshot(path='/tmp/lc-aliment.png', full_page=True)
@@ -79,7 +85,7 @@ try:
         t('dahl : bandeau rouge « à éviter : carotte »', 'À éviter pour votre enfant' in pg.inner_text('main') and 'carotte' in pg.inner_text('.alerte.rouge'))
         t('dahl : carotte n\'est plus un nouvel aliment', 'carotte' not in ' '.join(pg.locator('.sec .tag.vert').all_inner_texts()))
         # Courses
-        pg.click('#tabs >> text=Courses'); pg.wait_for_selector('.ligne')
+        pg.click('#tabs >> text=Courses'); pg.wait_for_selector('.ligne', timeout=3000)
         t('courses regroupées par rayon', 'Épicerie sèche' in pg.inner_text('main') and '150 g lentilles corail' in pg.inner_text('main'))
         pg.locator('.ligne input').first.check(); pg.wait_for_timeout(1500)
         pg.screenshot(path='/tmp/lc-courses.png', full_page=True)
@@ -87,6 +93,9 @@ try:
         pg.click('#tabs >> text=Repères'); pg.wait_for_selector('details')
         txt = pg.inner_text('main')
         t('repères : tranche 1 à 2 ans par défaut', '240 à 270 mL de lait de croissance' in txt)
+        pg.locator('details').evaluate_all("ds => ds.forEach(d => d.open = true)")
+        txt = pg.inner_text('main')
+        t('repères : ni arbitrage ni formulation retenue ni source PDF', 'Arbitrage' not in txt and 'retenue' not in txt and 'PDF' not in txt)
         pg.click('text=6 à 8 mois'); t('repères : changement de tranche', '150 g de purée' in pg.inner_text('main'))
         # Nouvelle recette + version du socle
         pg.click('#tabs >> text=Recettes'); pg.click('text=+ Ajouter une recette')

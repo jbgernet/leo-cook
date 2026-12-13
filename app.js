@@ -12,7 +12,24 @@ const store = {
   del(k) { try { localStorage.removeItem('lc_' + k); } catch (e) {} }
 };
 let CODE = store.get('code', '');
-let DATA = store.get('data', null);
+let DATA = null;
+store.del('data');   // ancien cache (trop petit pour tout le socle : il gardait une version partielle)
+
+/* Cache des données sur le téléphone : IndexedDB (localStorage ne contient pas ~2 500 recettes). */
+const cache = {
+  _db: null,
+  ouvrir() {
+    if (this._db) return this._db;
+    this._db = new Promise((ok, ko) => {
+      try { const r = indexedDB.open('leo-cook', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }
+      catch (e) { ko(e); }
+    });
+    return this._db;
+  },
+  async get(k) { try { const db = await this.ouvrir(); return await new Promise(ok => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); } catch (e) { return null; } },
+  async set(k, v) { try { const db = await this.ouvrir(); db.transaction('kv', 'readwrite').objectStore('kv').put(v, k); } catch (e) {} },
+  async del(k) { try { const db = await this.ouvrir(); db.transaction('kv', 'readwrite').objectStore('kv').delete(k); } catch (e) {} }
+};
 
 const S = {
   tab: store.get('tab', 'recettes'),
@@ -37,6 +54,15 @@ const platA = s => String(s || '').toLowerCase().normalize('NFC').replace(/œ/g,
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = s => { const n = parseFloat(String(s == null ? '' : s).replace(',', '.')); return isNaN(n) ? null : n; };
 const isAdmin = () => DATA && DATA.role === 'admin';
+/** Les sources ne sont affichées aux parents que lorsqu'il s'agit de l'ANSES. */
+const srcAnses = s => /anses/i.test(String(s || '')) ? '<div class="src">Source : ANSES</div>' : '';
+/** Retire des textes affichés les mentions internes (décisions prises pendant la construction de l'app). */
+const pourParents = t => String(t || '')
+  .replace(/Herbes et épices : le PDF Introduction des aliments par âge les indique conseillées à partir de 6 mois \(rien à 4 mois\) ; recette gardée dès 4 mois selon la page/g, 'Herbes et épices : conseillées à partir de 6 mois')
+  .replace(/Recette gardée à partir de 6 mois, alors que la page indique dès 4 mois/g, 'Recette proposée à partir de 6 mois')
+  .replace(/\s*\((?:règle de l'app, )?décision du \d{1,2}\/\d{1,2}\/\d{4}\)/g, '')
+  .replace(/ \(règle de l'app\)/g, '');
+const prenomEnfant = () => (DATA && DATA.profil && String(DATA.profil.prenom || '').trim()) || '';
 const aujourdhui = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
 function toast(t, ms) {
@@ -98,7 +124,11 @@ async function api(action, params) {
 async function charger(silencieux) {
   try {
     const d = await api('donnees', silencieux ? { sansVisite: true } : {});
-    DATA = d; store.set('data', d); indexer(); render();
+    DATA = d; cache.set('data', d); indexer();
+    // Si l'on est en train de taper une recherche, on ne remplace que la liste (le clavier reste ouvert).
+    const actif = document.activeElement;
+    if (actif && actif.type === 'search' && $('liste')) { if (S.tab === 'recettes' && !S.open) listeRecettes(); else if (S.tab === 'aliments' && !S.aliment) listeAliments(); else render(); }
+    else render();
   } catch (e) {
     if (/Code inconnu/.test(e.message)) { deconnecter(); toast('Ce code n\'est pas reconnu.'); return; }
     if (!DATA) { $('app').innerHTML = '<div class="loading">Impossible de joindre le serveur.<br><button class="btn" onclick="charger()">Réessayer</button></div>'; }
@@ -107,11 +137,12 @@ async function charger(silencieux) {
 }
 
 /** Écrit sur le serveur puis recharge les données. */
-async function ecrire(action, params, msg) {
+async function ecrire(action, params, msg, attendre) {
   try {
     const r = await api(action, params);
-    await charger(true);
     if (msg) toast(msg);
+    const p = charger(true);
+    if (attendre) await p;
     return r;
   } catch (e) {
     toast(/Failed to fetch|NetworkError|Load failed/.test(e.message) ? 'Pas de connexion : rien n\'a été enregistré.' : e.message, 4500);
@@ -119,10 +150,10 @@ async function ecrire(action, params, msg) {
   }
 }
 
-function deconnecter() { CODE = ''; DATA = null; store.del('code'); store.del('data'); render(); }
+function deconnecter() { CODE = ''; DATA = null; store.del('code'); cache.del('data'); render(); }
 
 /* ---------- Index : aliments, alertes ---------- */
-let IDX = { aliments: [], alertes: [] };
+let IDX = { aliments: [], alertes: [], ings: new Map(), recherche: new Map(), parAliment: null, analyses: new Map(), age: undefined };
 
 function variantes(nom) {
   // « maïs (doux) » → « maïs » ; « semoule, boulgour » → « semoule », « boulgour »
@@ -137,6 +168,10 @@ function indexer() {
   IDX.aliments = [];
   DATA.aliments.forEach(a => variantes(a['Nom']).forEach(v => IDX.aliments.push({ v, re: motifPluriel(v), a })));
   IDX.aliments.sort((x, y) => y.v.length - x.v.length);
+  IDX.ings = new Map();
+  DATA.ingredients.forEach(i => { const k = i['Recette']; if (!IDX.ings.has(k)) IDX.ings.set(k, []); IDX.ings.get(k).push(i); });
+  IDX.recherche = new Map(DATA.recettes.map(r => [r['ID'], plat(r['Titre'] + ' ' + (IDX.ings.get(r['ID']) || []).map(i => i['Ingrédient']).join(' '))]));
+  IDX.parAliment = null; IDX.analyses = new Map(); IDX.alimCache = new Map(); IDX.alerteCache = new Map();
   IDX.alertes = DATA.alertes.map(l => {
     const m = String(l['Âge concerné'] || '').match(/(\d+)/);
     return { l, max: /toujours/i.test(l['Âge concerné']) ? Infinity : m ? +m[1] : null,
@@ -146,14 +181,25 @@ function indexer() {
 
 /** Aliment de référence d'un ingrédient (le nom le plus long qui correspond). */
 function alimentDe(ingredient) {
+  const k = String(ingredient);
+  if (IDX.alimCache && IDX.alimCache.has(k)) return IDX.alimCache.get(k);
   // Le texte entre parenthèses (précision, alternative) n'identifie pas l'aliment ; les alertes, elles, lisent tout.
-  const t = ' ' + plat(String(ingredient).replace(/\(.*?\)/g, ' ')) + ' ';
+  const t = ' ' + plat(k.replace(/\(.*?\)/g, ' ')) + ' ';
   const hit = IDX.aliments.find(x => x.re.test(t));
-  return hit ? hit.a : null;
+  const a = hit ? hit.a : null;
+  if (IDX.alimCache) IDX.alimCache.set(k, a);
+  return a;
 }
 
 /** Alertes qui concernent un texte (ingrédient ou nom d'aliment). */
 function alertesDe(texte) {
+  const k = String(texte || '');
+  if (IDX.alerteCache && IDX.alerteCache.has(k)) return IDX.alerteCache.get(k);
+  const res = alertesBrut(k);
+  if (IDX.alerteCache) IDX.alerteCache.set(k, res);
+  return res;
+}
+function alertesBrut(texte) {
   // « sans sel », « sans sucre » : une négation ne déclenche pas d'alerte.
   texte = String(texte || '').replace(/(^|[^\p{L}])sans\s+[\p{L}'’-]+/giu, '$1 ');
   const tA = ' ' + platA(texte) + ' ', t = ' ' + plat(texte) + ' ';
@@ -194,11 +240,16 @@ function statut(a, m) {
 
 /* ---------- Recettes ---------- */
 const recette = id => DATA.recettes.find(r => r['ID'] === id);
-const ingredientsDe = id => DATA.ingredients.filter(i => i['Recette'] === id);
+const ingredientsDe = id => IDX.ings.get(id) || DATA.ingredients.filter(i => i['Recette'] === id);
 const ageMin = r => num(r['Âge minimum (mois)']);
 
 function analyse(r) {
   const m = ageMois();
+  if (IDX.age !== m) { IDX.analyses = new Map(); IDX.age = m; }
+  const c = IDX.analyses.get(r['ID']); if (c) return c;
+  const res = analyseBrut(r, m); IDX.analyses.set(r['ID'], res); return res;
+}
+function analyseBrut(r, m) {
   const ings = ingredientsDe(r['ID']);
   const alim = new Map(), alertes = new Map();
   ings.forEach(i => {
@@ -283,27 +334,47 @@ async function seConnecter() {
 }
 
 /* ---------- Recettes : liste ---------- */
-function renderRecettes() {
+const PAGE = 40;
+/** Recherche : on ne redessine que la liste (le champ garde le clavier), après une courte pause de frappe. */
+function chercher(champ, valeur) {
+  S[champ] = valeur; S.lim = PAGE;
+  clearTimeout(chercher._t);
+  chercher._t = setTimeout(() => champ === 'q' ? listeRecettes() : listeAliments(), 180);
+}
+function recettesFiltrees() {
   const m = ageMois(), q = plat(S.q);
-  let rs = DATA.recettes.slice();
+  let rs = DATA.recettes;
   const plusTard = r => m != null && ageMin(r) != null && ageMin(r) > m;
   const nTard = rs.filter(plusTard).length, nAge = rs.length - nTard;
   const vue = m == null ? 'tout' : (S.vue === 'tard' && !nTard ? 'age' : S.vue);
   if (vue === 'age') rs = rs.filter(r => !plusTard(r));
   if (vue === 'tard') rs = rs.filter(plusTard);
-  if (q) rs = rs.filter(r => plat(r['Titre'] + ' ' + ingredientsDe(r['ID']).map(i => i['Ingrédient']).join(' ')).includes(q));
-  rs.sort((a, b) => (vue === 'tard' ? (ageMin(a) - ageMin(b)) : 0) || a['Titre'].localeCompare(b['Titre'], 'fr'));
+  if (q) { const mots = q.split(' '); rs = rs.filter(r => { const t = IDX.recherche.get(r['ID']) || ''; return mots.every(w => t.includes(w)); }); }
+  // Adaptées : les recettes dont l'âge minimum est le plus proche de l'âge de l'enfant d'abord.
+  rs = rs.slice().sort((a, b) => (vue === 'tard' ? (ageMin(a) - ageMin(b)) : vue === 'age' ? ((ageMin(b) || 0) - (ageMin(a) || 0)) : 0) || a['Titre'].localeCompare(b['Titre'], 'fr'));
+  return { rs, vue, nTard, nAge, m };
+}
+function renderRecettes() {
+  const { vue, nTard, nAge, m } = recettesFiltrees();
   const prenom = DATA.profil && DATA.profil.prenom;
   $('app').innerHTML = entete('Recettes', isAdmin() ? 'Administrateur' : (prenom ? 'Pour ' + esc(prenom) + (m != null ? ', ' + ageTexte(m) : '') : '')) + `<main>
     ${bandeauAge()}
-    <input class="field" placeholder="Rechercher une recette ou un ingrédient" value="${esc(S.q)}" oninput="S.q=this.value;renderRecettes();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
+    <input class="field" type="search" placeholder="Rechercher une recette ou un ingrédient" value="${esc(S.q)}" oninput="chercher('q',this.value)">
     ${m != null ? `<div class="toggles">
-      <button class="tog ${vue === 'age' ? 'on' : ''}" onclick="S.vue='age';renderRecettes()">Adaptées à ${ageTexte(m)} (${nAge})</button>
-      ${nTard ? `<button class="tog ${vue === 'tard' ? 'on' : ''}" onclick="S.vue='tard';renderRecettes()">Pour plus tard (${nTard})</button>` : ''}
-      <button class="tog ${vue === 'tout' ? 'on' : ''}" onclick="S.vue='tout';renderRecettes()">Toutes</button></div>` : ''}
-    ${rs.map(carteRecette).join('') || '<div class="empty">Aucune recette.</div>'}
+      <button class="tog ${vue === 'age' ? 'on' : ''}" onclick="S.vue='age';S.lim=PAGE;renderRecettes()">Adaptées à ${ageTexte(m)} (${nAge})</button>
+      ${nTard ? `<button class="tog ${vue === 'tard' ? 'on' : ''}" onclick="S.vue='tard';S.lim=PAGE;renderRecettes()">Pour plus tard (${nTard})</button>` : ''}
+      <button class="tog ${vue === 'tout' ? 'on' : ''}" onclick="S.vue='tout';S.lim=PAGE;renderRecettes()">Toutes</button></div>` : ''}
+    <div id="liste"></div>
     <button class="btn" onclick="nouvelleRecette()">+ Ajouter une recette</button>
   </main>`;
+  listeRecettes();
+}
+function listeRecettes() {
+  const el = $('liste'); if (!el) return;
+  const { rs } = recettesFiltrees(), lim = S.lim || PAGE;
+  el.innerHTML = (S.q ? `<div class="meta">${rs.length} recette${rs.length > 1 ? 's' : ''}</div>` : '')
+    + (rs.slice(0, lim).map(carteRecette).join('') || '<div class="empty">Aucune recette.</div>')
+    + (rs.length > lim ? `<button class="btn" onclick="S.lim=(S.lim||PAGE)+PAGE*2;listeRecettes()">Afficher plus (${rs.length - lim} autres)</button>` : '');
 }
 function carteRecette(r) {
   const a = analyse(r), m = ageMois(), am = ageMin(r);
@@ -337,7 +408,7 @@ function renderRecette() {
     ${a.eviter.length ? `<div class="alerte rouge"><b>À éviter pour votre enfant :</b> ${esc(a.eviter.join(', '))}.</div>` : ''}
     ${m != null && ageMin(r) != null && ageMin(r) > m ? `<div class="alerte rouge">Recette prévue à partir de ${ageTexte(ageMin(r))}.</div>` : ''}
     ${a.pasEncore.length ? `<div class="alerte orange"><b>Pas encore indiqué à ${ageTexte(m)} :</b> ${esc(a.pasEncore.join(', '))}. Voir leur fiche dans l'onglet Aliments.</div>` : ''}
-    ${a.alertes.map(x => `<div class="alerte orange">${esc(x.l['Message'])}<div class="src">Source : ${esc(x.l['Source'])}</div></div>`).join('')}
+    ${a.alertes.map(x => `<div class="alerte orange">${esc(x.l['Message'])}${srcAnses(x.l['Source'])}</div>`).join('')}
     ${/sel retir/i.test(dec) ? '<div class="alerte bleu">Prélevez la part de l\'enfant avant d\'ajouter le sel.</div>' : ''}
     ${/exception/i.test(dec) ? `<div class="alerte bleu">Recette gardée par exception : ${esc(dec)}.</div>` : ''}
     ${a.nouveaux.length ? `<div class="sec"><h3>Nouveaux aliments pour l'enfant</h3><div class="tags">${a.nouveaux.map(n => `<span class="tag vert" onclick="voirAliment('${esc(n).replace(/'/g, "\\'")}')">${esc(n)}</span>`).join('')}</div></div>` : ''}
@@ -350,7 +421,7 @@ function renderRecette() {
     </div>
     ${etapes.length ? `<div class="sec"><h3>Étapes</h3><ol class="etapes">${etapes.map(l => `<li>${esc(l.replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ol></div>` : ''}
     ${adapt ? `<div class="sec"><h3>Adaptation selon l'âge</h3><p class="pre">${esc(adapt)}</p></div>` : ''}
-    ${r['Notes'] ? `<div class="sec"><h3>Notes</h3><p class="pre">${esc(r['Notes'])}</p></div>` : ''}
+    ${r['Notes'] ? `<div class="sec"><h3>Notes</h3><p class="pre">${esc(pourParents(r['Notes']))}</p></div>` : ''}
     <div class="sec meta">Source : ${esc(r['Source'] || 'non précisée')}${r['Lien'] ? ` · <a href="${esc(r['Lien'])}" target="_blank" rel="noopener">voir la page</a>` : ''}</div>
     ${isAdmin() ? `<div class="sec"><h3>Avis des foyers</h3>${avis.map(c => `<div class="avis"><b>${esc(c['Foyer'])}</b> ${'★'.repeat(+c['Note (1 à 5)'] || 0)}<div>${esc(c['Commentaire'])}</div><div class="meta">${dateFr(c['Date'])}</div></div>`).join('') || '<div class="meta">Aucun avis.</div>'}</div>`
       : `<div class="sec"><h3>Notre avis</h3>
@@ -377,7 +448,7 @@ async function enregistrerAvis() {
 }
 async function supprimerRecette() {
   if (!confirm('Supprimer cette recette ? Cette action est définitive.')) return;
-  await ecrire('supprimerRecette', { id: S.open }, 'Recette supprimée.');
+  await ecrire('supprimerRecette', { id: S.open }, 'Recette supprimée.', true);
   S.open = null; render();
 }
 
@@ -390,7 +461,19 @@ function ajouterCourses() {
     if (ex && q != null && qte(ex.quantite) != null) ex.quantite = Math.round((qte(ex.quantite) + q * f) * 100) / 100;
     else if (!ex) liste.push({ ingredient: i['Ingrédient'], quantite: q == null ? (i['Quantité'] || '') : Math.round(q * f * 100) / 100, unite: i['Unité'] || '', rayon: i['Rayon'] || 'Autres', recette: r['ID'], achete: false });
   });
-  ecrire('courses', { articles: liste }, 'Ajouté à la liste de courses.');
+  majCourses(liste, 'Ajouté à la liste de courses.');
+}
+/** Met à jour la liste tout de suite sur le téléphone, puis l'envoie au serveur (sans recharger toutes les données). */
+function majCourses(liste, msg) {
+  DATA.courses = liste.map(a => ({ 'Ingrédient': a.ingredient, 'Quantité': a.quantite, 'Unité': a.unite, 'Rayon': a.rayon, 'Recette': a.recette || '', 'Acheté': a.achete ? 'oui' : '' }));
+  cache.set('data', DATA);
+  if (msg) toast(msg);
+  if (S.tab === 'courses') renderCourses();
+  clearTimeout(majCourses._t);
+  majCourses._t = setTimeout(() => api('courses', { articles: articles() }).catch(e => {
+    toast(/Failed to fetch|NetworkError|Load failed/.test(e.message) ? 'Pas de connexion : la liste n\'a pas été enregistrée.' : e.message, 4500);
+    charger(true);
+  }), 400);
 }
 const articles = () => DATA.courses.map(c => ({ ingredient: c['Ingrédient'], quantite: c['Quantité'], unite: c['Unité'], rayon: c['Rayon'] || 'Autres', recette: c['Recette'], achete: c['Acheté'] === 'oui' }));
 function parRayon(liste) {
@@ -409,14 +492,12 @@ function renderCourses() {
       <button class="btn danger" onclick="viderTout()">Vider la liste</button></div>` : ''}
   </main>`;
 }
-let _cocheT = null;
 function cocher(i, v) {
   const l = articles(); l[i].achete = v;
-  DATA.courses[i]['Acheté'] = v ? 'oui' : ''; renderCourses();
-  clearTimeout(_cocheT); _cocheT = setTimeout(() => ecrire('courses', { articles: articles() }).catch(() => {}), 900);
+  majCourses(l);
 }
-function viderAchetes() { ecrire('courses', { articles: articles().filter(a => !a.achete) }, 'Articles achetés retirés.'); }
-function viderTout() { if (confirm('Vider toute la liste de courses ?')) ecrire('courses', { articles: [] }, 'Liste vidée.'); }
+function viderAchetes() { majCourses(articles().filter(a => !a.achete), 'Articles achetés retirés.'); }
+function viderTout() { if (confirm('Vider toute la liste de courses ?')) majCourses([], 'Liste vidée.'); }
 async function partager() {
   const txt = 'Courses Leo Cook\n' + parRayon(articles().filter(a => !a.achete)).map(([r, as]) => '\n' + r + '\n' + as.map(a => '- ' + texteArticle(a)).join('\n')).join('\n');
   if (navigator.share) { try { await navigator.share({ title: 'Courses', text: txt }); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -471,13 +552,13 @@ async function enregistrerRecette() {
     const ex = F.id && ingredientsDe(F.id).find(x => norm(x['Ingrédient']) === norm(i.ingredient));
     return Object.assign(i, { rayon: ex ? ex['Rayon'] : '' });
   });
-  const r = await ecrire('recette', { recette: Object.assign({}, F), ingredients }, 'Recette enregistrée.');
+  const r = await ecrire('recette', { recette: Object.assign({}, F), ingredients }, 'Recette enregistrée.', true);
   S.form = null; S.open = r.id; S.portions = num(recette(r.id)['Portions']) || 1; render();
 }
 
 /* ---------- Aliments ---------- */
 const CATS = () => [...new Set(DATA.aliments.map(a => a['Catégorie']))];
-function renderAliments() {
+function alimentsFiltres() {
   const m = ageMois(), q = plat(S.aq);
   let as = DATA.aliments.slice();
   if (S.acat) as = as.filter(a => a['Catégorie'] === S.acat);
@@ -489,17 +570,26 @@ function renderAliments() {
     if (f === 'eviter') as = as.filter(a => evite(a['Nom']));
   }
   if (f === 'allergenes') as = as.filter(a => a['Allergène majeur']);
+  return as;
+}
+function listeAliments() {
+  const el = $('liste'); if (!el) return;
+  el.innerHTML = alimentsFiltres().map(a => ligneAliment(a, ageMois(), S.lot)).join('') || '<div class="empty">Aucun aliment.</div>';
+}
+function renderAliments() {
+  const m = ageMois(), f = S.afiltre;
   const lot = S.lot;
   $('app').innerHTML = entete('Aliments', m != null ? 'Repères pour ' + ageTexte(m) : '') + `<main>
     ${bandeauAge()}
-    <input class="field" placeholder="Rechercher un aliment" value="${esc(S.aq)}" oninput="S.aq=this.value;renderAliments();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
+    <input class="field" type="search" placeholder="Rechercher un aliment" value="${esc(S.aq)}" oninput="chercher('aq',this.value)">
     <div class="chips">${['', ...CATS()].map(c => `<button class="chip ${S.acat === c ? 'on' : ''}" onclick="S.acat='${esc(c)}';renderAliments()">${c ? esc(c) : 'Toutes'}</button>`).join('')}</div>
     <div class="chips">${(isAdmin() ? [['tous', 'Tous'], ['allergenes', 'Allergènes']] : [['tous', 'Tous'], ['gouter', 'À faire goûter'], ['gouts', 'Déjà goûtés'], ['allergenes', 'Allergènes'], ['eviter', 'À éviter']])
       .map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" onclick="S.afiltre='${k}';renderAliments()">${l}</button>`).join('')}</div>
     ${!isAdmin() ? (lot ? `<div class="note">Cochez les aliments que l'enfant a déjà mangés, puis enregistrez.<div class="actions"><button class="btn plein" onclick="enregistrerLot()">Enregistrer (${lot.size})</button><button class="btn" onclick="S.lot=null;renderAliments()">Annuler</button></div></div>`
       : `<button class="btn petit" onclick="S.lot=new Set();renderAliments()">Cocher plusieurs aliments déjà goûtés</button>`) : ''}
-    <div class="liste">${as.map(a => ligneAliment(a, m, lot)).join('') || '<div class="empty">Aucun aliment.</div>'}</div>
+    <div class="liste" id="liste"></div>
   </main>`;
+  listeAliments();
 }
 function ligneAliment(a, m, lot) {
   const s = statut(a, m), i = intro(a['Nom']), e = evite(a['Nom']), n = a['Nom'].replace(/'/g, "\\'");
@@ -515,14 +605,14 @@ async function enregistrerLot() {
   await ecrire('introductionsLot', { aliments: [...S.lot] }, S.lot.size + ' aliment(s) enregistré(s).');
   S.lot = null; render();
 }
-function voirAliment(nom) { S.tab = 'aliments'; store.set('tab', 'aliments'); S.open = null; S.aliment = nom; render(); $('app').scrollTop = 0; }
+function voirAliment(nom) { S.tab = 'aliments'; store.set('tab', 'aliments'); S.open = null; S.aliment = nom; S.alim = null; render(); $('app').scrollTop = 0; }
 
 function renderAliment() {
   const a = DATA.aliments.find(x => x['Nom'] === S.aliment);
   if (!a) { S.aliment = null; return render(); }
   const m = ageMois(), s = statut(a, m), i = intro(a['Nom']) || {}, e = evite(a['Nom']);
   const al = alertesDe(a['Nom']);
-  const recs = DATA.recettes.filter(r => ingredientsDe(r['ID']).some(x => { const y = alimentDe(x['Ingrédient']); return y && y['Nom'] === a['Nom']; }));
+  const recs = recettesAvec(a['Nom']);
   const catTexture = { 'Légumes': 'Légumes', 'Fruits': 'Fruits', 'Féculents': 'Féculents, céréales', 'Protéines animales': 'Viande, poisson, oeuf', 'Divers': null };
   const tex = catTexture[a['Catégorie']], et = etapeDe(m);
   const textures = tex ? DATA.reperes.filter(p => p['Thème'] === 'Textures' && p['Libellé'] === tex) : [];
@@ -530,16 +620,16 @@ function renderAliment() {
   $('app').innerHTML = `<header><button class="back" onclick="S.aliment=null;render()">‹ Aliments</button><h1>${esc(a['Nom'])}</h1>
     <div class="meta">${esc(a['Catégorie'])}${a['Saison'] ? ' · ' + esc(a['Saison']) : ''}${s.t ? ` · <span class="st ${s.k}">${esc(s.t)}</span>` : ''}</div></header><main>
     ${e ? `<div class="alerte rouge"><b>Dans votre liste « à éviter »</b>${e['Motif'] ? ' : ' + esc(e['Motif']) : ''}.</div>` : ''}
-    ${a['Règle retenue'] ? `<div class="alerte bleu">${esc(a['Règle retenue'])}</div>` : ''}
-    ${al.map(x => `<div class="alerte orange">${esc(x.l['Message'])}${x.max && x.max !== Infinity ? ` (${esc(x.l['Âge concerné']).toLowerCase()})` : ''}<div class="src">Source : ${esc(x.l['Source'])}</div></div>`).join('')}
+    ${a['Règle retenue'] ? `<div class="alerte bleu">${esc(pourParents(a['Règle retenue']))}</div>` : ''}
+    ${al.map(x => `<div class="alerte orange">${esc(x.l['Message'])}${x.max && x.max !== Infinity ? ` (${esc(x.l['Âge concerné']).toLowerCase()})` : ''}${srcAnses(x.l['Source'])}</div>`).join('')}
     <div class="sec"><h3>Quand l'introduire</h3>
       ${COLS.some(c => a[c[0]]) ? `<table class="ages"><tr>${COLS.map(c => `<th>${c[0]}</th>`).join('')}</tr><tr>${COLS.map(c => `<td class="st ${a[c[0]] === 'conseillée' ? 'ok' : a[c[0]] === 'possible' ? 'possible' : ''}">${esc(a[c[0]] || '–')}</td>`).join('')}</tr></table>
         <div class="hint">« possible » : introduction possible · « conseillée » : introduction conseillée.</div>` : '<p class="meta">Les sources ne donnent pas d\'âge d\'introduction pour cet aliment.</p>'}
-      <table class="infos">${ligne('Quantité par jour', a['Quantité par jour'])}${ligne('Allergène majeur', a['Allergène majeur'])}${ligne('Mention de la source', a['Mention de la source'])}</table>
-      <div class="src">Source : ${esc(a['Source'])}</div>
+      <table class="infos">${ligne('Quantité par jour', a['Quantité par jour'])}${ligne('Allergène majeur', a['Allergène majeur'])}</table>
+      ${srcAnses(a['Source'] + ' ' + a['Règle retenue'])}
     </div>
-    ${textures.length ? `<div class="sec"><h3>Textures (${esc(tex)})</h3><table class="infos">${textures.map((t, j) => `<tr class="${j === et ? 'actuel' : ''}"><th>${esc(t['Tranche ou période'].replace(/\s*\(.*\)/, ''))}</th><td>${esc(t['Texte'])}</td></tr>`).join('')}</table><div class="src">Source : PDF Mémo morceaux</div></div>` : ''}
-    ${isAdmin() ? '' : `<div class="sec"><h3>Pour notre enfant</h3>
+    ${textures.length ? `<div class="sec"><h3>Textures (${esc(tex)})</h3><table class="infos">${textures.map((t, j) => `<tr class="${j === et ? 'actuel' : ''}"><th>${esc(t['Tranche ou période'].replace(/\s*\(.*\)/, ''))}</th><td>${esc(t['Texte'])}</td></tr>`).join('')}</table></div>` : ''}
+    ${isAdmin() ? '' : `<div class="sec"><h3>Pour ${esc(prenomEnfant() || 'l\'enfant')}</h3>
       <label class="lbl">Première fois</label><input class="field" type="date" id="i_date" value="${esc(versIso(i['Date de première fois']))}">
       <label class="lbl">Réaction</label><select class="field" id="i_reac">${['', 'aucune', 'n\'a pas aimé', 'réaction à surveiller'].map(o => `<option ${o === (i['Réaction'] || '') ? 'selected' : ''}>${o}</option>`).join('')}</select>
       ${a['Allergène majeur'] ? `<div class="deux"><div><label class="lbl">2e fois</label><input class="field" type="date" id="i_2" value="${esc(versIso(i['2e fois']))}"></div><div><label class="lbl">3e fois</label><input class="field" type="date" id="i_3" value="${esc(versIso(i['3e fois']))}"></div></div>` : ''}
@@ -548,8 +638,33 @@ function renderAliment() {
       ${i['Aliment'] ? '<button class="btn" onclick="effacerIntro()">Pas encore goûté</button>' : ''}</div>
       <div class="actions">${e ? '<button class="btn" onclick="retirerEviter()">Retirer de la liste « à éviter »</button>' : '<button class="btn danger" onclick="ajouterEviter()">Ajouter à la liste « à éviter »</button>'}</div>
     </div>`}
-    ${recs.length ? `<div class="sec"><h3>Recettes avec cet aliment</h3>${recs.map(r => `<div class="card" onclick="S.tab='recettes';store.set('tab','recettes');S.aliment=null;ouvrir('${r['ID']}')"><h2>${esc(r['Titre'])}</h2></div>`).join('')}</div>` : ''}
+    ${recs.length ? `<div class="sec"><h3>Recettes avec cet aliment (${recs.length})</h3>${recs.length > 5 ? `<div class="chips">${[['age', m != null ? 'Âge de ' + esc(prenomEnfant() || 'l\'enfant') + ' d\'abord' : 'Par âge'], ['croissant', 'Âge croissant'], ['az', 'A → Z']].map(([k, l]) => `<button class="chip ${(S.atri || 'age') === k ? 'on' : ''}" onclick="S.atri='${k}';S.alim=null;renderAliment()">${l}</button>`).join('')}</div>` : ''}<div id="recs-aliment">${listeRecsAliment(recs)}</div></div>` : ''}
   </main>`;
+}
+/** Recettes dont un ingrédient correspond à cet aliment (index construit une fois). */
+function recettesAvec(nom) {
+  if (!IDX.parAliment) {
+    IDX.parAliment = new Map();
+    DATA.recettes.forEach(r => {
+      const vus = new Set();
+      ingredientsDe(r['ID']).forEach(x => { const y = alimentDe(x['Ingrédient']); if (y && !vus.has(y['Nom'])) { vus.add(y['Nom']); if (!IDX.parAliment.has(y['Nom'])) IDX.parAliment.set(y['Nom'], []); IDX.parAliment.get(y['Nom']).push(r); } });
+    });
+  }
+  return IDX.parAliment.get(nom) || [];
+}
+function listeRecsAliment(recs) {
+  const m = ageMois(), tri = S.atri || 'age', lim = S.alim || 20;
+  const am = r => ageMin(r) == null ? 0 : ageMin(r);
+  const t = recs.slice().sort((a, b) => {
+    if (tri === 'az') return a['Titre'].localeCompare(b['Titre'], 'fr');
+    if (tri === 'croissant') return am(a) - am(b) || a['Titre'].localeCompare(b['Titre'], 'fr');
+    // Âge de l'enfant d'abord : recettes adaptées, de l'âge minimum le plus proche au plus éloigné, puis « pour plus tard ».
+    const ta = m != null && am(a) > m, tb = m != null && am(b) > m;
+    if (ta !== tb) return ta ? 1 : -1;
+    return (ta ? am(a) - am(b) : am(b) - am(a)) || a['Titre'].localeCompare(b['Titre'], 'fr');
+  });
+  return t.slice(0, lim).map(r => `<div class="card" onclick="S.tab='recettes';store.set('tab','recettes');S.aliment=null;ouvrir('${r['ID']}')"><h2>${esc(r['Titre'])}</h2><div class="tags">${ageMin(r) != null ? `<span class="tag ${m != null && ageMin(r) > m ? 'orange' : ''}">dès ${ageTexte(ageMin(r))}</span>` : ''}</div></div>`).join('')
+    + (t.length > lim ? `<button class="btn" onclick="S.alim=${lim + 40};$('recs-aliment').innerHTML=listeRecsAliment(recettesAvec(S.aliment))">Afficher plus (${t.length - lim} autres)</button>` : '');
 }
 async function enregistrerIntro() {
   await ecrire('introduction', { aliment: S.aliment, date: $('i_date').value || aujourdhui(), reaction: $('i_reac').value, note: $('i_note').value,
@@ -577,14 +692,14 @@ function renderReperes() {
   const all = P.filter(p => p['Thème'] === 'Allergènes');
   const web = P.filter(p => p['Thème'] === 'Conseils (pages web)');
   const pages = [...new Set(web.map(p => p['Libellé'].split(' : ')[0]))];
-  const bloc = (titre, rows, lab, src) => rows.length ? `<details class="sec" ${titre === 'Repas types' ? 'open' : ''}><summary><h3>${titre}</h3></summary>${rows.map(p => `<div class="rep"><b>${esc(lab(p))}</b><div>${esc(p['Texte'])}</div>${p['Arbitrage'] ? `<div class="arb">${esc(p['Arbitrage'])}</div>` : ''}</div>`).join('')}<div class="src">Source : ${src || esc([...new Set(rows.map(p => p['Source']))].join(' ; '))}</div></details>` : '';
+  const bloc = (titre, rows, lab) => rows.length ? `<details class="sec" ${titre === 'Repas types' ? 'open' : ''}><summary><h3>${titre}</h3></summary>${rows.map(p => `<div class="rep"><b>${esc(lab(p))}</b><div>${esc(p['Texte'])}</div></div>`).join('')}${srcAnses(rows.map(p => p['Source'] + ' ' + p['Texte']).join(' '))}</details>` : '';
   $('app').innerHTML = entete('Repères', 'Repères nutritionnels, pas des règles : respectez l\'appétit de l\'enfant.') + `<main>
     <div class="chips">${TRANCHES.map(x => `<button class="chip ${x === t ? 'on' : ''}" onclick="S.tranche='${x}';renderReperes()">${x}</button>`).join('')}</div>
     ${bloc('Repas types', repas, p => p['Libellé'])}
     ${bloc('Textures', tex.concat(texG), p => p['Libellé'])}
     ${bloc('Tableau de diversification', div, p => p['Libellé'])}
     ${bloc('Allergènes', all, p => p['Libellé'])}
-    ${pages.map(pg => bloc(esc(pg), web.filter(p => p['Libellé'].startsWith(pg + ' : ')), p => p['Libellé'].slice(pg.length + 3), `<a href="${esc(web.find(p => p['Libellé'].startsWith(pg + ' : '))['Source'])}" target="_blank" rel="noopener">cuisinez-pour-bebe.fr</a>`)).join('')}
+    ${pages.map(pg => bloc(esc(pg), web.filter(p => p['Libellé'].startsWith(pg + ' : ')), p => p['Libellé'].slice(pg.length + 3))).join('')}
   </main>`;
 }
 
@@ -605,7 +720,7 @@ function renderProfil() {
     </div>
     <div class="sec"><h3>Aliments goûtés</h3><p class="meta">${DATA.introductions.length} aliment(s) noté(s) comme goûté(s).</p></div>
     <div class="sec"><button class="btn" onclick="if(confirm('Se déconnecter de ce téléphone ?'))deconnecter()">Se déconnecter</button></div>
-    <p class="hint">Les informations de santé de l'app viennent des sources indiquées sur chaque fiche. Elles ne remplacent pas l'avis de votre médecin.</p>
+    <p class="hint">Les informations de santé de l'app ne remplacent pas l'avis de votre médecin.</p>
   </main>`;
 }
 async function enregistrerProfil() {
@@ -629,5 +744,8 @@ async function creerFoyer() {
 
 /* ---------- Démarrage ---------- */
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-render();
-if (CODE) charger();
+(async () => {
+  if (CODE) { const d = await cache.get('data'); if (d && !DATA) { DATA = d; indexer(); } }
+  render();
+  if (CODE) charger();
+})();
